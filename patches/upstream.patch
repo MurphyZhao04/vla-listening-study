@@ -1,0 +1,125 @@
+diff --git a/SimplerEnv/simpler_env/evaluation/maniskill2_evaluator.py b/SimplerEnv/simpler_env/evaluation/maniskill2_evaluator.py
+index 2781804..8e76b09 100644
+--- a/SimplerEnv/simpler_env/evaluation/maniskill2_evaluator.py
++++ b/SimplerEnv/simpler_env/evaluation/maniskill2_evaluator.py
+@@ -11,6 +11,12 @@ from simpler_env.utils.env.env_builder import build_maniskill2_env, get_robot_co
+ from simpler_env.utils.env.observation_utils import get_image_from_maniskill2_obs_dict
+ from simpler_env.utils.visualization import write_video
+ 
++try:
++    from perturb import apply_perturbation as _apply_perturbation
++except Exception:
++    def _apply_perturbation(x, mode=None):
++        return x
++
+ 
+ def run_maniskill2_eval_single_episode(
+     model,
+@@ -92,7 +98,12 @@ def run_maniskill2_eval_single_episode(
+     else:
+         # get default language instruction
+         task_description = env.get_language_instruction()
+-    print(task_description)
++    _orig_task_description = task_description
++    task_description = _apply_perturbation(task_description)
++    if task_description != _orig_task_description:
++        print(f"[PERTURB {os.environ.get('INSTRUCTION_PERTURBATION', 'orig')}] {_orig_task_description!r} -> {task_description!r}")
++    else:
++        print(task_description)
+ 
+     # Initialize logging
+     image = get_image_from_maniskill2_obs_dict(env, obs, camera_name=obs_camera_name)
+@@ -125,6 +136,7 @@ def run_maniskill2_eval_single_episode(
+         
+         success = "success" if done else "failure"
+         new_task_description = env.get_language_instruction()
++        new_task_description = _apply_perturbation(new_task_description)
+         if new_task_description != task_description:
+             task_description = new_task_description
+             print(task_description)
+diff --git a/SimplerEnv/simpler_env/main_inference.py b/SimplerEnv/simpler_env/main_inference.py
+index 8966d3c..b420034 100644
+--- a/SimplerEnv/simpler_env/main_inference.py
++++ b/SimplerEnv/simpler_env/main_inference.py
+@@ -35,7 +35,14 @@ if __name__ == "__main__":
+ 
+     # policy model creation; update this if you are using a new policy model
+ 
+-    if 'state' not in args.ckpt_path: #"meta" in args.ckpt_path:
++    if args.policy_model == "openvla":
++        from simpler_env.policies.openvla import OpenVLAInference
++        model = OpenVLAInference(
++            saved_model_path=args.ckpt_path,
++            policy_setup=args.policy_setup,
++            action_scale=args.action_scale,
++        )
++    elif 'state' not in args.ckpt_path: #"meta" in args.ckpt_path:
+         from simpler_env.policies.sim_instructvla import MetaInstructVLAInference
+         assert args.ckpt_path is not None
+         model = MetaInstructVLAInference(
+@@ -52,7 +59,12 @@ if __name__ == "__main__":
+         )
+     else:
+         raise NotImplementedError()
+-    args.logging_dir = os.path.join(os.path.dirname(os.path.dirname(args.ckpt_path)), "results"+"_"+os.path.splitext(os.path.basename(args.ckpt_path))[0])
++    _pmode = os.environ.get("INSTRUCTION_PERTURBATION", "orig")
++    _suffix = "" if _pmode == "orig" else f"__perturb-{_pmode}"
++    args.logging_dir = os.path.join(os.path.dirname(os.path.dirname(args.ckpt_path)), "results"+"_"+os.path.splitext(os.path.basename(args.ckpt_path))[0] + _suffix)
++    _explicit_logdir = os.environ.get("PERTURB_LOG_DIR")
++    if _explicit_logdir:
++        args.logging_dir = _explicit_logdir
+     # run real-to-sim evaluation
+     success_arr = maniskill2_evaluator(model, args)
+     print(args)
+diff --git a/deploy/libero/run_libero_eval.py b/deploy/libero/run_libero_eval.py
+index fc5c91e..883bdd9 100755
+--- a/deploy/libero/run_libero_eval.py
++++ b/deploy/libero/run_libero_eval.py
+@@ -34,6 +34,12 @@ from libero.libero import benchmark
+ 
+ import wandb
+ 
++try:
++    from perturb import apply_perturbation as _apply_perturbation
++except Exception:
++    def _apply_perturbation(x, mode=None):
++        return x
++
+ # Append current directory so that interpreter can find Libero.robot
+ from deploy.libero.libero_utils import (
+     get_libero_dummy_action,
+@@ -133,6 +139,9 @@ def eval_libero(cfg: GenerateConfig) -> None:
+ 
+     # Initialize local logging
+     run_id = f"EVAL-{cfg.task_suite_name}-{cfg.model_family}-{DATE_TIME}-{ckpt_index}"
++    _pmode = os.environ.get("INSTRUCTION_PERTURBATION", "orig")
++    if _pmode != "orig":
++        run_id += f"--perturb-{_pmode}"
+     if cfg.run_id_note is not None:
+         run_id += f"--{cfg.run_id_note}"
+     os.makedirs(cfg.local_log_dir, exist_ok=True)
+@@ -169,6 +178,11 @@ def eval_libero(cfg: GenerateConfig) -> None:
+ 
+         # Initialize LIBERO environment and task description
+         env, task_description = get_libero_env(task, cfg.model_family, resolution=256)
++        _orig_task_description = task_description
++        task_description = _apply_perturbation(task_description)
++        if task_description != _orig_task_description:
++            print(f"[PERTURB {os.environ.get('INSTRUCTION_PERTURBATION', 'orig')}] {_orig_task_description!r} -> {task_description!r}")
++            log_file.write(f"[PERTURB] {_orig_task_description!r} -> {task_description!r}\n")
+ 
+         # Start episodes
+         task_episodes, task_successes = 0, 0
+diff --git a/prismatic/vla/datasets/rlds/oxe/materialize.py b/prismatic/vla/datasets/rlds/oxe/materialize.py
+index cd8415b..89da595 100644
+--- a/prismatic/vla/datasets/rlds/oxe/materialize.py
++++ b/prismatic/vla/datasets/rlds/oxe/materialize.py
+@@ -117,7 +117,7 @@ def get_oxe_dataset_kwargs_and_weights(
+             per_dataset_kwargs.append(
+                 make_oxe_dataset_kwargs(
+                     d_name,
+-                    LOCAL_OXE if d_name in os.listdir(LOCAL_OXE) else data_root_dir,
++                    LOCAL_OXE if (os.path.isdir(LOCAL_OXE) and d_name in os.listdir(LOCAL_OXE)) else data_root_dir,
+                     load_camera_views,
+                     load_depth,
+                     load_proprio,

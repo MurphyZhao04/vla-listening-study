@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+.env
+
+# Editors
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Logs / runs (large, machine-specific)
+runs/
+logs/
+*.log
+
+# Local data and checkpoints
+ckpt/
+data/
+*.pt
+*.bin
+
+# Build artifacts
+build/
+dist/
